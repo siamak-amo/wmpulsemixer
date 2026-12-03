@@ -1,5 +1,5 @@
 CFLAGS  += -D_DEFAULT_SOURCE $(shell pkg-config --cflags $(PKG_DEPS)) #-DDEBUG
-LDFLAGS += -lpulse -lX11 -lXpm -lXext -lm
+LDFLAGS += -lpulse -lX11 -lXpm -lXext -lm  -lXrandr
 DESTDIR =
 PREFIX = /usr/local
 

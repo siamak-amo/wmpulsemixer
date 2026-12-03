@@ -26,8 +26,10 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/Xproto.h>
+#include <X11/Xatom.h>
 #include <X11/xpm.h>
 #include <X11/extensions/shape.h>
+#include <X11/extensions/Xrandr.h>
 
 // Includes - PulseAudio
 #include "pulse.h"
@@ -80,6 +82,7 @@ char ledcolor[256]=LEDCOLOR;
 Atom _XA_GNUSTEP_WM_FUNC;
 Atom deleteWin;
 Display *d_display;
+Window w_osd;
 Window w_icon;
 Window w_main;
 Window w_root;
@@ -111,6 +114,16 @@ bool dragging=false;
 int icon[CHANNELS]={0, 1};
 char *small_labels[CHANNELS] = {"vol", "mic"};
 
+int current_volume;
+GC osd_gc;
+int osd_width=0;
+int osd_x=0;
+int osd_y=0;
+bool osd_mapped = false;
+char default_osd_color[] = "green";
+char *osd_color = (char *) default_osd_color;
+char *osd_monitor_name = NULL;
+
 // Event loop
 struct pollfd* pollFDs = NULL;
 int pollFDsSize = 0;
@@ -140,8 +153,211 @@ void motionEvent(XMotionEvent *xev);
 // Functions - event loop
 int eventLoopPoll(struct pollfd* ufds, unsigned long nfds, int timeout, void* userdata);
 
+// OSD.
+void new_osd(int height);
+void ui_rrnotify(void);
+void update_osd_by_volume(float volume, bool up);
+void update_osd(void);
+void map_osd(void);
+void unmap_osd(void);
+
 // Implementation
 // --------------
+
+void update_osd(void)
+{
+  // if (! osd_mapped) return;
+  float percentage = (float) current_volume / 100.0f;
+  // fprintf(stderr, "perc: %f.\n", percentage);
+  update_osd_by_volume(percentage, true);
+}
+
+void update_osd_by_volume(float volume, bool up)
+{
+    int i;
+    int foo;
+
+	foo = (osd_width - 20) * volume / 20.0;
+    XClearArea(d_display, w_osd, 0,30, 0,0, 1);
+    for (i = 1; i <= foo; i++) {
+      XFillRectangle(d_display, w_osd, osd_gc,
+                     i * 20, 30, 5, 25);
+    }
+    text_counter = 20;
+}
+
+void unmap_osd(void)
+{
+    if (true) {
+	XUnmapWindow(d_display, w_osd);
+	XFlush(d_display);
+    osd_mapped = false;
+    }
+}
+
+void map_osd(void)
+{
+    if (true) {
+	XMapRaised(d_display, w_osd);
+	XDrawString(d_display, w_osd, osd_gc, 1, 25, "Volume", 6);
+	osd_mapped = true;
+	update_osd();
+	XFlush(d_display);
+    }
+}
+
+XRRCrtcInfo *crtc_info_by_output_name(char *monitor)
+{
+    XRRScreenResources *screen = XRRGetScreenResources(d_display, w_root);
+    for (int i = 0; i < screen->noutput; i++) {
+        XRROutputInfo *output_info = XRRGetOutputInfo(d_display, screen, screen->outputs[i]);
+        if (!strcmp(monitor, output_info->name)) {
+	    XRRCrtcInfo *crtc_info = XRRGetCrtcInfo(d_display, screen, output_info->crtc);
+	    XRRFreeOutputInfo(output_info);
+	    XRRFreeScreenResources(screen);
+            return crtc_info;
+	}
+	XRRFreeOutputInfo(output_info);
+    }
+    XRRFreeScreenResources(screen);
+    return NULL;
+}
+
+XRRCrtcInfo *crtc_info_by_output_number(int monitor)
+{
+    XRRScreenResources *screen = XRRGetScreenResources(d_display, w_root);
+    if (monitor >= screen->ncrtc) {
+	fprintf(stderr, "wmix:warning: Requested osd monitor number is out of range, clamping\n");
+	monitor = screen->ncrtc - 1;
+    }
+    XRRCrtcInfo *crtc_info = XRRGetCrtcInfo(d_display, screen, screen->crtcs[monitor]);
+    XRRFreeScreenResources(screen);
+    return crtc_info;
+}
+
+unsigned long get_color(char *color_name)
+{
+    XColor color;
+    XWindowAttributes winattr;
+    Status status;
+
+    XGetWindowAttributes(d_display,
+	    RootWindow(d_display, DefaultScreen(display)), &winattr);
+
+    status = XParseColor(d_display, winattr.colormap, color_name, &color);
+    if (status == 0) {
+	fprintf(stderr, "wmix:warning: Could not get color \"%s\" for OSD, falling back to default\n", color_name);
+
+	if (color_name != default_osd_color)
+		status = XParseColor(d_display, winattr.colormap, default_osd_color, &color);
+	if (status == 0)
+		return WhitePixel(d_display, DefaultScreen(display));
+    }
+
+    color.flags = DoRed | DoGreen | DoBlue;
+    XAllocColor(d_display, winattr.colormap, &color);
+
+    return color.pixel;
+}
+
+void new_osd(int height)
+{
+    Window osd;
+    Pixel fg, bg;
+    XGCValues gcval;
+    GC gc;
+    XSizeHints sizehints;
+    XSetWindowAttributes xattributes;
+    int win_layer = 6;
+    XFontStruct *fs = NULL;
+    int width;
+    int x;
+    int y;
+
+    width = DisplayWidth(d_display, DefaultScreen(display)) - 200;
+    x = 100;
+    y = DisplayHeight(d_display, 0) - 120;
+
+    sizehints.flags = USSize | USPosition;
+    sizehints.x = x;
+    sizehints.y = y;
+    sizehints.width = width;
+    sizehints.height = height;
+    xattributes.save_under = True;
+    xattributes.override_redirect = True;
+    xattributes.cursor = None;
+
+    fg = WhitePixel(d_display, DefaultScreen(display));
+    bg = BlackPixel(d_display, DefaultScreen(display));
+
+    if (0)
+        XDestroyWindow(d_display, osd);
+    osd = XCreateSimpleWindow(d_display, w_root,
+			      sizehints.x, sizehints.y, width, height,
+			      0, fg, bg);
+
+    XSetWMNormalHints(d_display, osd, &sizehints);
+    XChangeWindowAttributes(d_display, osd, CWSaveUnder | CWOverrideRedirect,
+			    &xattributes);
+    XStoreName(d_display, osd, "osd");
+    XSelectInput(d_display, osd, ExposureMask);
+
+    XChangeProperty(d_display, osd, XInternAtom(d_display, "_WIN_LAYER", False),
+	    XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&win_layer, 1);
+
+    gcval.foreground = get_color(osd_color);
+    gcval.background = bg;
+    gcval.graphics_exposures = 0;
+
+    /*
+     * -sony-fixed-medium-r-normal--24-170-100-100-c-120-iso8859-1
+     * -misc-fixed-medium-r-normal--36-*-75-75-c-*-iso8859-* */
+
+    /* try our cool scaled 36pt fixed font */
+    fs = XLoadQueryFont(d_display,
+	    "-misc-fixed-medium-r-normal--36-*-75-75-c-*-iso8859-*");
+
+    if (fs == NULL) {
+	/* they don't have it! */
+	/* try our next preferred font (100dpi sony) */
+	fprintf(stderr, "Trying alternate font\n");
+	fs = XLoadQueryFont(d_display,
+		"-sony-fixed-medium-r-normal--24-*-100-100-c-*-iso8859-*");
+
+	/* they don't have the sony font either */
+	if (fs == NULL) {
+	    fprintf(stderr, "Trying \"fixed\" font\n");
+	    fs = XLoadQueryFont(d_display,
+		    "fixed");
+	    /* if they don't have the fixed font, we've got different kind
+	     * of problems */
+	    if (fs == NULL) {
+		fprintf(stderr, "Your X server is probably broken\n");
+		exit(1);
+	    }
+	}
+    }
+
+    if (osd_gc)
+        XFreeGC(d_display, osd_gc);
+    gc =
+	XCreateGC(d_display, osd,
+		  GCForeground | GCBackground | GCGraphicsExposures,
+		  &gcval);
+    XSetFont(d_display, gc, fs->fid);
+
+    w_osd = osd;
+    osd_gc = gc;
+    osd_width = width;
+    osd_x = x;
+    osd_y = y;
+    osd_mapped = false;
+}
+
+void ui_rrnotify()
+{
+    new_osd(60);
+}
 
 int main(int argc, char **argv)
 {
@@ -194,6 +410,7 @@ int main(int argc, char **argv)
   XSelectInput(d_display, w_activewin, ExposureMask | ButtonPressMask | ButtonReleaseMask | ButtonMotionMask);
   XMapWindow(d_display, w_main);
   repaint(true);
+  ui_rrnotify();
 
   bool done=false;
   while(!done){
@@ -220,12 +437,14 @@ int main(int argc, char **argv)
         break;
       case ButtonPress:
         pressEvent(&xev.xbutton);
+        map_osd();
         break;
       case ButtonRelease:
         releaseEvent(&xev.xbutton);
         break;
       case MotionNotify:
         motionEvent(&xev.xmotion);
+        update_osd();
         break;
       case ClientMessage:
         if(xev.xclient.data.l[0]==deleteWin)
@@ -473,7 +692,8 @@ void pressEvent(XButtonEvent *xev)
     if(xev->button == Button4) inc = 4;
     else inc = -4;
 
-    pulseSetVolume(curchannel, curvol + inc > 100 ? 100 : curvol + inc); // we could set higher values but we limit to what we can display
+    current_volume = curvol + inc > 100 ? 100 : curvol + inc;
+    pulseSetVolume(curchannel, current_volume); // we could set higher values but we limit to what we can display
   } else if(x>=5 && y>=47 && x<=17 && y<=57){
     curchannel--;
     if(curchannel<0)
@@ -489,9 +709,9 @@ void pressEvent(XButtonEvent *xev)
     rpttimer=0;
     drawBtns(BTNNEXT);
   } else if(!curmuted && (x>=37 && x<=56 && y>=8 && y<=56)){
-    int v=((60-y)*100)/(2*25);
+    current_volume = ((60-y)*100)/(2*25);
     dragging=true;
-    pulseSetVolume(curchannel, v);
+    pulseSetVolume(curchannel, current_volume);
   } else if(x>=5 && y>=21 && x<=30 && y<=42) {
     repaint(true);
     pulseToggleMute(curchannel);
@@ -513,10 +733,10 @@ void motionEvent(XMotionEvent *xev)
   int x=xev->x-(winsize/2-32);
   int y=xev->y-(winsize/2-32);
   if(x>=37 && x<=56 && y>=8 && dragging){
-    int v=((60-y)*100)/(2*25);
-    if(v<0)
-      v=0;
-    pulseSetVolume(curchannel, v);
+    current_volume = ((60-y)*100)/(2*25);
+    if(current_volume < 0)
+      current_volume = 0;
+    pulseSetVolume(curchannel, current_volume);
   }
 }
 
@@ -623,6 +843,8 @@ int eventLoopPoll(struct pollfd* ufds, unsigned long nfds, int timeout, void* us
   // if the channel name is being displayed, we don't wait indefinitely, because
   // we want to draw the volume level after a few iterations of the loop.
   // If the volume level is being displayed (text_counter == 0), then we can wait forever.
+  if (osd_mapped && 0==text_counter && !dragging)
+    unmap_osd();
   int pollRes = poll(pollFDs, nfds + 1, text_counter ? 50 : -1);
 
   if(pollRes < 0) {
