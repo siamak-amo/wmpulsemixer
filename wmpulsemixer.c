@@ -31,6 +31,7 @@
 #include <X11/xpm.h>
 #include <X11/extensions/shape.h>
 #include <X11/extensions/Xrandr.h>
+#include <X11/XF86keysym.h>
 
 // Includes - PulseAudio
 #include "pulse.h"
@@ -375,6 +376,20 @@ int main(int argc, char **argv)
   gcv.graphics_exposures=false;
   gc_gc=XCreateGC(d_display, w_root, gcm, &gcv);
 
+  // key
+  KeyCode up   = XKeysymToKeycode(d_display, XF86XK_AudioRaiseVolume);
+  KeyCode down = XKeysymToKeycode(d_display, XF86XK_AudioLowerVolume);
+
+  unsigned int keys[] = { up, down };
+  unsigned int ignores[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+  for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+    for (size_t j = 0; j < sizeof(ignores) / sizeof(ignores[0]); j++) {
+      XGrabKey(d_display, keys[i], ignores[j], w_root, False, GrabModeAsync, GrabModeAsync);
+    }
+  }
+  XSelectInput(d_display, w_root, KeyPressMask);
+  XSync(d_display, False);
+
   color[0]=mixColor(ledcolor, 0, backcolor, 100);
   color[1]=mixColor(ledcolor, 100, backcolor, 0);
   color[2]=mixColor(ledcolor, 60, backcolor, 40);
@@ -425,6 +440,7 @@ int main(int argc, char **argv)
       done = true;
       break;
     }
+    current_volume = state.sink.volume;
     int newvol = curchannel == 0 ? (state.sink.muted ? 0 : state.sink.volume) : (state.source.muted ? 0 : state.source.volume);
     int newmuted = curchannel == 0 ? state.sink.muted : state.source.muted;
     if(newvol != curvol || newmuted != curmuted) {
@@ -437,6 +453,17 @@ int main(int argc, char **argv)
     while(XPending(d_display)){
       XNextEvent(d_display, &xev);
       switch(xev.type){
+      case KeyPress:
+		if (xev.xkey.keycode == up) {
+          current_volume += 2;
+          pulseSetVolume(curchannel, current_volume);
+        }
+		else if (xev.xkey.keycode == down) {
+          current_volume -= 2;
+          pulseSetVolume(curchannel, current_volume);
+        }
+        map_osd();
+        break;
       case Expose:
         repaint(false);
         break;
