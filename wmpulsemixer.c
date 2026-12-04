@@ -177,6 +177,11 @@ void update_osd_by_volume(float volume, bool up)
     int i;
     int foo;
 
+	char tmp[12];
+	int n = snprintf(tmp, sizeof(tmp), "Volume: %d%%", current_volume);
+	XClearArea(d_display, w_osd, 25,1, 0,0, 1);
+	XDrawString(d_display, w_osd, osd_gc, 1, 25, tmp,n);
+
 	foo = (osd_width - 20) * volume / 20.0;
     XClearArea(d_display, w_osd, 0,30, 0,0, 1);
     for (i = 1; i <= foo; i++) {
@@ -199,7 +204,6 @@ void map_osd(void)
 {
     if (true) {
 	XMapRaised(d_display, w_osd);
-	XDrawString(d_display, w_osd, osd_gc, 1, 25, "Volume", 6);
 	osd_mapped = true;
 	update_osd();
 	XFlush(d_display);
