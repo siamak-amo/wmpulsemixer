@@ -117,14 +117,18 @@ int icon[CHANNELS]={0, 1};
 char *small_labels[CHANNELS] = {"vol", "mic"};
 
 int current_volume;
+int current_mute;
 GC osd_gc;
 int osd_width=0;
 int osd_x=0;
 int osd_y=0;
 bool osd_mapped = false;
-char default_osd_color[] = "green";
-char *osd_color = (char *) default_osd_color;
 char *osd_monitor_name = NULL;
+
+const char *default_osd_color_name = "green";
+const char *muted_osd_color_name = "red";
+unsigned long default_osd_color;
+unsigned long muted_osd_color;
 
 // Event loop
 struct pollfd* pollFDs = NULL;
@@ -207,6 +211,8 @@ void map_osd(void)
     if (true) {
 	XMapRaised(d_display, w_osd);
 	osd_mapped = true;
+	XSetForeground(d_display, osd_gc,
+		 (current_mute) ? muted_osd_color : default_osd_color);
 	update_osd();
 	XFlush(d_display);
     }
@@ -241,7 +247,7 @@ XRRCrtcInfo *crtc_info_by_output_number(int monitor)
     return crtc_info;
 }
 
-unsigned long get_color(char *color_name)
+unsigned long get_color(const char *color_name)
 {
     XColor color;
     XWindowAttributes winattr;
@@ -254,8 +260,7 @@ unsigned long get_color(char *color_name)
     if (status == 0) {
 	fprintf(stderr, "wmix:warning: Could not get color \"%s\" for OSD, falling back to default\n", color_name);
 
-	if (color_name != default_osd_color)
-		status = XParseColor(d_display, winattr.colormap, default_osd_color, &color);
+	status = XParseColor(d_display, winattr.colormap, color_name, &color);
 	if (status == 0)
 		return WhitePixel(d_display, DefaultScreen(display));
     }
@@ -311,7 +316,9 @@ void new_osd(int height)
     XChangeProperty(d_display, osd, XInternAtom(d_display, "_WIN_LAYER", False),
 	    XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&win_layer, 1);
 
-    gcval.foreground = get_color(osd_color);
+	default_osd_color = get_color(default_osd_color_name);
+	muted_osd_color = get_color(muted_osd_color_name);
+    gcval.foreground = default_osd_color;
     gcval.background = bg;
     gcval.graphics_exposures = 0;
 
@@ -448,6 +455,8 @@ int main(int argc, char **argv)
       curmuted = newmuted;
       repaint(false);
     }
+    current_volume = state.sink.volume;
+    current_mute = state.sink.muted;
 
     // X11 events
     while(XPending(d_display)){
@@ -746,6 +755,7 @@ void pressEvent(XButtonEvent *xev)
     pulseSetVolume(curchannel, current_volume);
   } else if(x>=5 && y>=21 && x<=30 && y<=42) {
     repaint(true);
+    current_mute ^= 1;
     pulseToggleMute(curchannel);
     return;
   }
