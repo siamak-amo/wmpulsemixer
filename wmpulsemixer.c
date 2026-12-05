@@ -383,11 +383,12 @@ int main(int argc, char **argv)
   gcv.graphics_exposures=false;
   gc_gc=XCreateGC(d_display, w_root, gcm, &gcv);
 
-  // key
+  // X11 keybindings.
   KeyCode up   = XKeysymToKeycode(d_display, XF86XK_AudioRaiseVolume);
   KeyCode down = XKeysymToKeycode(d_display, XF86XK_AudioLowerVolume);
+  KeyCode mute = XKeysymToKeycode(d_display, XF86XK_AudioMute);
 
-  unsigned int keys[] = { up, down };
+  unsigned int keys[] = { up, down, mute };
   unsigned int ignores[] = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
     for (size_t j = 0; j < sizeof(ignores) / sizeof(ignores[0]); j++) {
@@ -471,6 +472,10 @@ int main(int argc, char **argv)
           current_volume -= 2;
           pulseSetVolume(curchannel, current_volume);
         }
+		else if (xev.xkey.keycode == mute) {
+          current_mute ^= 1;
+		  pulseToggleMute(curchannel);
+		}
         map_osd();
         break;
       case Expose:
